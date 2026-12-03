@@ -1,0 +1,154 @@
+name: Pipeline CI-CD NetOps
+
+on:
+  push:
+    branches:
+      - develop
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  ci-cd:
+    name: Pipeline de calidad y seguridad
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Verificar origen del codigo
+      - name: Verificar origen del codigo
+        id: origin
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CURRENT_REPO: ${{ github.repository }}
+        run: |
+          if [ "$EVENT" = "pull_request" ] && [ "$HEAD_REPO" != "$CURRENT_REPO" ]; then
+            echo "Pull request externo sin acceso a secretos."
+            exit 1
+          fi
+
+      # 2. Descargar repositorio
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # 3. Construir imagen Docker
+      - name: Construir imagen Docker
+        id: build
+        run: docker build --pull -t netops-infra-toolkit:ci .
+
+      # 4. Ejecutar pruebas unitarias
+      - name: Ejecutar pruebas unitarias
+        run: |
+          docker run --rm netops-infra-toolkit:ci \
+            npm test -- --runInBand
+
+      # 5. Generar cobertura de pruebas
+      - name: Generar cobertura Jest
+        run: |
+          docker run --name netops-coverage \
+            netops-infra-toolkit:ci \
+            npm run test:coverage -- --runInBand
+          docker cp netops-coverage:/app/coverage ./coverage
+          docker rm netops-coverage
+          sed -i 's|SF:/app/|SF:|g' coverage/lcov.info
+
+      # 6. Analisis de calidad SonarCloud
+      - name: Analisis SonarCloud
+        uses: SonarSource/sonarqube-scan-action@v8.3.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+      # 7. Configurar Node.js
+      - name: Configurar Node.js
+        if: ${{ !cancelled() && steps.origin.outcome == 'success' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # 8. Instalar dependencias
+      - name: Instalar dependencias
+        if: ${{ !cancelled() && steps.origin.outcome == 'success' }}
+        run: npm ci
+
+      # 9. Instalar Snyk
+      - name: Instalar Snyk CLI
+        if: ${{ !cancelled() && steps.origin.outcome == 'success' }}
+        run: npm install -g snyk
+
+      # 10. Analisis de dependencias con Snyk
+      - name: Snyk - Analisis de dependencias
+        if: ${{ !cancelled() && steps.origin.outcome == 'success' }}
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: snyk test --org=fe-lab-eng --severity-threshold=high
+
+      # 11. Analisis estatico de codigo
+      - name: Snyk - Analisis estatico de codigo
+        if: ${{ !cancelled() && steps.origin.outcome == 'success' }}
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: snyk code test --org=fe-lab-eng --severity-threshold=high
+
+      # 12. GitHub Advanced Security
+      - name: GitHub Advanced Security - Dependency Review
+        if: ${{ !cancelled() && steps.origin.outcome == 'success' && github.event_name == 'pull_request' }}
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+
+      # 13. Auditoria de dependencias
+      - name: Auditoria de dependencias en push
+        if: ${{ !cancelled() && steps.origin.outcome == 'success' && github.event_name == 'push' }}
+        run: npm audit --audit-level=high
+
+      # 14. Escaneo de secretos
+      - name: Escaneo de secretos con Gitleaks
+        if: ${{ !cancelled() && steps.origin.outcome == 'success' }}
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -v "$PWD:/repo:ro" \
+            zricethezav/gitleaks:v8.24.2 \
+            git /repo --redact=100
+
+      # 15. Autenticacion en Docker Hub
+      - name: Iniciar sesion en Docker Hub
+        id: docker-login
+        if: ${{ !cancelled() && steps.origin.outcome == 'success' && steps.build.outcome == 'success' }}
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # 16. Analisis de imagen con Docker Scout
+      - name: Analisis de imagen con Docker Scout
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.docker-login.outcome == 'success' }}
+        uses: docker/scout-action@v1.26.0
+        with:
+          command: cves
+          image: local://netops-infra-toolkit:ci
+          only-severities: critical,high
+          exit-code: true
+          write-comment: false
+
+      # 17. Publicar imagen si todos los controles pasan
+      - name: Publicar imagen en Docker Hub
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+        env:
+          DOCKER_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          docker tag netops-infra-toolkit:ci \
+            "$DOCKER_USER/netops-infra-toolkit:latest"
+
+          docker tag netops-infra-toolkit:ci \
+            "$DOCKER_USER/netops-infra-toolkit:${{ github.sha }}"
+
+          docker push "$DOCKER_USER/netops-infra-toolkit:latest"
+
+          docker push "$DOCKER_USER/netops-infra-toolkit:${{ github.sha }}"
