@@ -45,15 +45,15 @@ jobs:
       # 4. Ejecutar pruebas unitarias
       - name: Ejecutar pruebas unitarias
         run: |
-          docker run --rm netops-infra-toolkit:ci \
-            npm test -- --runInBand
+          docker run --rm netops-infra-toolkit:ci
 
       # 5. Generar cobertura de pruebas
       - name: Generar cobertura Jest
         run: |
           docker run --name netops-coverage \
             netops-infra-toolkit:ci \
-            npm run test:coverage -- --runInBand
+            node node_modules/jest/bin/jest.js \
+            --coverage --runInBand
           docker cp netops-coverage:/app/coverage ./coverage
           docker rm netops-coverage
           sed -i 's|SF:/app/|SF:|g' coverage/lcov.info
@@ -126,16 +126,16 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # 16. Analisis de imagen con Docker Scout
+            # 16. Analisis de imagen con Docker Scout
       - name: Analisis de imagen con Docker Scout
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.docker-login.outcome == 'success' }}
-        uses: docker/scout-action@v1.26.0
-        with:
-          command: cves
-          image: local://netops-infra-toolkit:ci
-          only-severities: critical,high
-          exit-code: true
-          write-comment: false
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/docker/scout-cli/main/install.sh -o /tmp/install-scout.sh
+          sh /tmp/install-scout.sh
+          docker scout version
+          docker scout cves --only-severity critical,high --exit-code local://netops-infra-toolkit:ci
+
+
 
       # 17. Publicar imagen si todos los controles pasan
       - name: Publicar imagen en Docker Hub
