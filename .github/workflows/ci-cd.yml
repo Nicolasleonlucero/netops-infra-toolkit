@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - develop
+      - main
   pull_request:
     branches:
       - main
@@ -86,14 +87,14 @@ jobs:
         if: ${{ !cancelled() && steps.origin.outcome == 'success' }}
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-        run: snyk test --org=fe-lab-eng --severity-threshold=high
+        run: snyk test --severity-threshold=high
 
       # 11. Analisis estatico de codigo
       - name: Snyk - Analisis estatico de codigo
         if: ${{ !cancelled() && steps.origin.outcome == 'success' }}
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-        run: snyk code test --org=fe-lab-eng --severity-threshold=high
+        run: snyk code test --severity-threshold=high
 
       # 12. GitHub Advanced Security
       - name: GitHub Advanced Security - Dependency Review
@@ -126,7 +127,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-            # 16. Analisis de imagen con Docker Scout
+      # 16. Analisis de imagen con Docker Scout
       - name: Analisis de imagen con Docker Scout
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.docker-login.outcome == 'success' }}
         run: |
@@ -135,11 +136,9 @@ jobs:
           docker scout version
           docker scout cves --only-severity critical,high --exit-code local://netops-infra-toolkit:ci
 
-
-
       # 17. Publicar imagen si todos los controles pasan
       - name: Publicar imagen en Docker Hub
-        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+        if: ${{ success() && github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
         env:
           DOCKER_USER: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
@@ -150,5 +149,71 @@ jobs:
             "$DOCKER_USER/netops-infra-toolkit:${{ github.sha }}"
 
           docker push "$DOCKER_USER/netops-infra-toolkit:latest"
-
           docker push "$DOCKER_USER/netops-infra-toolkit:${{ github.sha }}"
+
+  acceptance-tests:
+    name: Pruebas de aceptacion (Pre-Produccion)
+    runs-on: ubuntu-latest
+    needs: ci-cd
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    steps:
+      - name: Iniciar sesion en Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Descargar imagen publicada
+        env:
+          DOCKER_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: docker pull "$DOCKER_USER/netops-infra-toolkit:${{ github.sha }}"
+
+      - name: Ejecutar pruebas de aceptacion sobre el artefacto compilado
+        env:
+          DOCKER_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          docker run --rm \
+            -e AWS_REGION=us-east-1 \
+            -e AWS_ACCESS_KEY_ID=test-key \
+            -e AWS_SECRET_ACCESS_KEY=test-secret \
+            -e DB_PASSWORD=test-pass \
+            "$DOCKER_USER/netops-infra-toolkit:${{ github.sha }}" \
+            node -e "
+              const { isValidCidr } = require('./dist/validators/cidr-validator');
+              const { isValidResourceName } = require('./dist/validators/resource-name-validator');
+              const { isValidInstanceSize, estimateMonthlyCost } = require('./dist/validators/instance-size-validator');
+              const { CLOUD_CONFIG, getDatabaseConnectionString } = require('./dist/utils/cloud-config');
+
+              if (!isValidCidr('10.0.1.0/24') || isValidCidr('10.0.1.300/24')) process.exit(1);
+              if (!isValidResourceName('web-server-01') || isValidResourceName('web-server-')) process.exit(1);
+              if (!isValidInstanceSize('medium') || estimateMonthlyCost('medium') !== 25) process.exit(1);
+              if (CLOUD_CONFIG.region !== 'us-east-1') process.exit(1);
+              if (!getDatabaseConnectionString().includes('postgres://')) process.exit(1);
+
+              console.log('OK: Todas las pruebas de aceptacion pasaron.');
+            "
+
+  deploy-production:
+    name: Despliegue continuo a Produccion (Simulado)
+    runs-on: ubuntu-latest
+    needs: acceptance-tests
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    environment:
+      name: production
+      url: https://hub.docker.com/r/${{ secrets.DOCKERHUB_USERNAME }}/netops-infra-toolkit
+    steps:
+      - name: Iniciar sesion en Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Desplegar y verificar contenedor en entorno de produccion simulado
+        env:
+          DOCKER_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          IMAGE="$DOCKER_USER/netops-infra-toolkit:${{ github.sha }}"
+          echo "Desplegando imagen $IMAGE en entorno production..."
+          docker pull "$IMAGE"
+          docker run --rm "$IMAGE" node -e "console.log('Healthcheck OK - NetOps Infra Toolkit operativo en produccion (commit ${{ github.sha }})');"
+          echo "Despliegue completado exitosamente."
