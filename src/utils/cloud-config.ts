@@ -1,22 +1,34 @@
 /**
- * Configuración de acceso a la nube.
- *
- * NOTA: las credenciales de este archivo están hardcodeadas directamente
- * en el código fuente. Esto es una mala práctica real que un escáner de
- * secretos (GitHub Advanced Security / Snyk) debiera detectar.
- *
- * El accessKeyId de ejemplo corresponde al valor ficticio que la propia
- * documentación de AWS usa para ilustrar el formato de una Access Key
- * (AKIAIOSFODNN7EXAMPLE) y no corresponde a una credencial real ni activa.
+ * Configuracion segura de acceso a la nube.
+ * Las credenciales se obtienen desde variables
+ * de entorno y no se almacenan en el codigo.
  */
+
+function getRequiredEnv(name: string): string {
+  const value = process.env[name];
+
+  if (!value) {
+    throw new Error(`Variable de entorno requerida: ${name}`);
+  }
+
+  return value;
+}
+
 export const CLOUD_CONFIG = {
   provider: 'aws',
-  region: 'us-east-1',
-  accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
-  secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+  region: process.env.AWS_REGION || 'us-east-1',
+
+  get accessKeyId(): string {
+    return getRequiredEnv('AWS_ACCESS_KEY_ID');
+  },
+
+  get secretAccessKey(): string {
+    return getRequiredEnv('AWS_SECRET_ACCESS_KEY');
+  }
 };
 
 export function getDatabaseConnectionString(): string {
-  const dbPassword = 'SuperSecret123!';
-  return `postgres://admin:${dbPassword}@db.internal:5432/infra`;
+  const dbPassword = getRequiredEnv('DB_PASSWORD');
+
+  return `postgres://admin:${encodeURIComponent(dbPassword)}@db.internal:5432/infra`;
 }
