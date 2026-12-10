@@ -1,4 +1,5 @@
-FROM node:22-alpine3.24 AS builder
+FROM node:22-alpine3.25 AS builder
+RUN apk --no-cache upgrade
 WORKDIR /app
 
 COPY package*.json ./
@@ -6,7 +7,7 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates libatomic libstdc++ \
     && addgroup -g 1000 node \
     && adduser -D -u 1000 -G node node
