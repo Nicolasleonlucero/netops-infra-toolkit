@@ -200,7 +200,6 @@ jobs:
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     environment:
       name: production
-      url: https://hub.docker.com/r/${{ secrets.DOCKERHUB_USERNAME }}/netops-infra-toolkit
     steps:
       - name: Iniciar sesion en Docker Hub
         uses: docker/login-action@v3
